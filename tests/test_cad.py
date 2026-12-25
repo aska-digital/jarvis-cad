@@ -1,5 +1,6 @@
 """python3 -m unittest discover -s tests        Works in a home folder of its own and opens no window."""
 import contextlib
+import errno
 import glob
 import io
 import json
@@ -13,14 +14,18 @@ import tempfile
 import threading
 import types
 import unittest
+from unittest import mock
 import xmlrpc.client
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from html import unescape
+from itertools import combinations
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.dont_write_bytecode = True
 from cad import command, sizes  # noqa: E402
+from cad.sheet import width_of  # noqa: E402
 from cad.templates import TEMPLATES  # noqa: E402
 
 WRAPS = ("column-wrap", "beam-u-wrap", "slab-strips", "beam-strip")
@@ -40,6 +45,47 @@ EXAMPLES = {
     "bracket": ("angle-bracket", "leg=4in other-leg=6in thickness=3/8in length=8in hole=13/16in gage=2.5in end=1.5in"),
     "bracket-one-hole": ("angle-bracket", "leg=4in thickness=3/8in length=3in hole=13/16in gage=2.5in holes=1"),
 }
+
+# Real sizes that once put a label on top of another, across a line, or off the sheet.
+TIGHT = {
+    "two-strips": ("slab-strips", "width=4ft length=30ft thickness=6in strip-width=12in strip-spacing=36in plies=1"),
+    "touching-under": ("slab-strips", "width=12ft length=20ft thickness=8in strip-width=24in strip-spacing=24in plies=1"),
+    "touching-narrow": ("slab-strips", "width=4ft length=59ft thickness=6in strip-width=5in strip-spacing=5in plies=2"),
+    "touching-round": ("beam-u-wrap", "width=12in depth=18in length=8ft plies=1 strip-width=12in strip-spacing=12in"),
+    "column-big": ("column-wrap", "width=25.5in depth=35.5in height=9ft plies=3 lap=9in"),
+    "bracket-long": ("angle-bracket", "leg=5-3/8in other-leg=4in thickness=3/4in length=13-5/8in hole=0.551in gage=2.4in end=1.25in holes=3"),
+    "flange-12": ("flange", "diameter=22in thickness=2.375in bolt-circle=17.6in holes=12 hole=9/16in bore=8.8in"),
+    "flange-3": ("flange", "diameter=19in thickness=1in bolt-circle=16.54in holes=3 hole=13/16in bore=1in"),
+    "plate-close": ("plate", "width=9-7/8in height=27in thickness=1-7/8in hole=9/16in edge=4in across=2 up=6 edge-up=2-7/8in"),
+    "plate-flat": ("plate", "width=42-1/8in height=11-7/8in thickness=1-5/8in hole=1.25in edge=2-5/8in across=5 up=5 edge-up=2.25in"),
+}
+
+
+def labels(svg):
+    """Every label in the drawing area, with the box it fills: left, top, right, bottom."""
+    found = []
+    for x, y, size, anchor, turn, words in re.findall(r'<text x="([\d.-]+)" y="([\d.-]+)" font-size="([\d.]+)" text-anchor="(\w+)"([^>]*)>([^<]*)<', svg):
+        x, y, high, words = float(x), float(y), float(size) * .72, unescape(words)
+        wide = width_of(words, float(size)) * .93
+        start = -wide * ("start", "middle", "end").index(anchor) / 2
+        box = (x - high, y - start - wide, x, y - start) if "rotate" in turn else (x + start, y - high, x + start + wide, y)
+        if x < 568 and y < 514:
+            found.append((words, box))
+    return found
+
+
+def crosses(box, a, b):
+    """Does the line from a to b go through the box? Touching its edge does not count."""
+    low, high = 0, 1
+    for n in (0, 1):
+        near, far, step = box[n] + .8, box[n + 2] - .8, b[n] - a[n]
+        if abs(step) < 1e-9:
+            if not near < a[n] < far:
+                return False
+        else:
+            ends = sorted(((near - a[n]) / step, (far - a[n]) / step))
+            low, high = max(low, ends[0]), min(high, ends[1])
+    return low < high
 
 
 def scratch():
@@ -158,6 +204,13 @@ class Asking(unittest.TestCase):
 
 
 class TheCommand(unittest.TestCase):
+    def test_a_full_disk_is_said_plainly(self):
+        def fail(argv):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.dict(command.COMMANDS, {"list": fail}), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(command.main(["list"]), 1)
+        self.assertEqual(said.getvalue(), "The disk is full. Delete something and try again.\n")
+
     def test_answers_without_freecad(self):
         with scratch() as home:
             code, out, _ = tool(home, "list", "--json", path=home)
@@ -184,10 +237,10 @@ class InFreeCAD(unittest.TestCase):
         cls.addClassCleanup(cls.folder.cleanup)
         cls.work = cls.folder.name
         cls.jobs = [command.request(TEMPLATES[template], words.split(), file=name, job="Job & <co> بلاک", paper="b" if name == "slab" else "letter")
-                    for name, (template, words) in EXAMPLES.items()]
+                    for name, (template, words) in {**EXAMPLES, **TIGHT}.items()]
         os.environ["XDG_CACHE_HOME"] = cls.work
         cls.addClassCleanup(os.environ.pop, "XDG_CACHE_HOME")
-        cls.made = dict(zip(EXAMPLES, command.freecad(cls.jobs, cls.work)))
+        cls.made = dict(zip([*EXAMPLES, *TIGHT], command.freecad(cls.jobs, cls.work)))
 
     def at(self, name):
         return os.path.join(self.work, name)
@@ -212,6 +265,39 @@ class InFreeCAD(unittest.TestCase):
                     self.assertIn(words, said)
         for name, words in (("column", "Column wrap, 11 1/2&quot; x 11 1/2&quot;"), ("plate", "6 holes: ⌀13/16&quot;"), ("flange-metric", "⌀60 mm bolt circle")):
             self.assertIn(words, read(self.at(name + ".svg")))
+
+    def test_every_label_can_be_read(self):
+        for name in (n for n in self.made if n != "slab"):                                  # that one is on the bigger paper
+            svg = read(self.at(name + ".svg"))
+            found = labels(svg)
+            self.assertGreater(len(found), 6)
+            lines = [(a, b) for d in re.findall(r'<path class="[a-z]" d="([^"]*)"/>', svg) for loop in d.split("M")[1:]
+                     for ends in [[tuple(map(float, p.split())) for p in loop.rstrip("Z").split("L")]] for a, b in zip(ends, ends[1:])]
+            for words, box in found:
+                with self.subTest(f"{name}: {words}"):
+                    self.assertTrue(24 <= box[0] and 24 <= box[1] and box[2] <= 568.5, f"off the drawing area: {box}")
+                    self.assertEqual([line for line in lines if crosses(box, *line)], [])
+            for (one, a), (two, b) in combinations(found, 2):
+                self.assertFalse(min(a[2], b[2]) - max(a[0], b[0]) > .8 and min(a[3], b[3]) - max(a[1], b[1]) > .8, f"{name}: {one} is over {two}")
+
+    def test_strips_can_be_set_out(self):
+        """The width of one strip, even where they touch, and where the first one starts."""
+        for name, width, spacing, joints in (("touching-under", '24"', '24"', 5), ("touching-round", '12"', '12"', 7), ("two-strips", '12"', '36"', 0)):
+            svg = read(self.at(name + ".svg"))
+            found = [words for words, _ in labels(svg)]
+            self.assertIn(width, found)
+            self.assertIn(f"{spacing} on center", found)
+            self.assertEqual({'144"', '96"'} & set(found), set())
+            self.assertNotIn("centered", svg)                                               # they start at the edge
+            if joints:
+                self.assertRegex(svg, r'<path class="o" d="(M[\d.]+ [\d.]+L[\d.]+ [\d.]+){%d}"/>' % joints)
+        for name, words in (("slab", "The strips are centered, 6&quot; from each edge."), ("beam-strips", "The strips are centered, 3&quot; from each end."), ("strip", "The strip is centered, 1&quot; from each edge.")):
+            self.assertIn(words, read(self.at(name + ".svg")))
+
+    def test_the_space_between_holes_is_always_given(self):
+        self.assertIn("The holes are 1 7/8&quot; apart across, center to center.", read(self.at("plate-close.svg")))
+        self.assertIn("The holes are 1 27/32&quot; apart up, center to center.", read(self.at("plate-flat.svg")))
+        self.assertIn("36 7/8&quot; = 4 x 9 7/32&quot;", read(self.at("plate-flat.svg")))
 
     def test_the_quantities(self):
         self.assertEqual(self.made["column"]["quantities"][0], ["Fabric", "216.0 sq ft (20.1 m²), 2 plies, before waste"])

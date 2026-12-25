@@ -71,7 +71,8 @@ PYTHON
   # Fetch the server now, so the first question is not slow. The version is the one in freecad-mcp.json.
   local source
   source=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["mcpServers"]["freecad"]["args"][1])' "$repo/freecad-mcp.json")
-  uvx --from "$source" freecad-mcp --help >/dev/null 2>&1 || echo "The FreeCAD server could not be fetched now. It will be fetched when it is first used, which needs internet." >&2
+  echo "Fetching the FreeCAD server. This takes three minutes at most."
+  timeout 180 uvx --from "$source" freecad-mcp --help >/dev/null 2>&1 || echo "The FreeCAD server could not be fetched now. It will be fetched when it is first used, which needs internet." >&2
   echo "The FreeCAD add-on is ready, for you only."
   if pgrep -u "$(id -u)" -xi freecad >/dev/null; then echo "FreeCAD is open. Close it and open it again so the add-on starts with its key."; fi
 }

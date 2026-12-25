@@ -481,9 +481,7 @@ class Plate(Steel):
         b, holes = face.box("steel"), face.holes()
         xs, ys = (sorted({round(place, 5) for place in places}) for places in ((h.x for h in holes), (h.y for h in holes)))
         face.chain([b.left, *xs, b.right], "bottom")
-        face.across(b.left, b.right, "bottom", row=2)
         face.chain([b.bottom, *ys, b.top], "left")
-        face.up(b.bottom, b.top, "left", row=2)
         face.hole_note(holes)
         e = side.box("steel")
         side.across(e.left, e.right, "bottom")
@@ -539,8 +537,7 @@ class Flange(Steel):
         face.ring(b.x, b.y, 2 * max(((h.x - b.x) ** 2 + (h.y - b.y) ** 2) ** .5 for h in holes), "bolt circle")
         face.hole_note(holes, ", evenly spaced")
         if "bore" in s:
-            r = s["bore"] / 2
-            face.leader(b.x + r * .7071, b.y - r * .7071, *((-12, 14) if 2 * r * face.k > 110 else (18, -18)), f"⌀{sheet.write(s['bore'])} bore")
+            face.opening(b.x, b.y, s["bore"], "bore")
         e = side.box("steel")
         side.across(e.left, e.right, "bottom")
         if "fillet" in s:
@@ -599,7 +596,6 @@ class AngleBracket(Steel):
         face, end = sheet.pair("front", "FRONT", "right", "END", .62, pad=(56, 30, 24, 62), pad2=(20, 30, 60, 62))
         b, holes = face.box("steel"), face.holes()
         face.chain([b.left, *sorted(h.x for h in holes), b.right], "bottom")
-        face.across(b.left, b.right, "bottom", row=2)
         face.up(b.bottom, holes[0].y, "left")
         face.hole_note(holes, " in each leg")
         e = end.box("steel")

@@ -1,4 +1,5 @@
 """The cad command: reads what was asked, has FreeCAD do it, and files the result."""
+import errno
 import json
 import os
 import re
@@ -258,10 +259,15 @@ def make(argv):
             raise Problem(f"The model is right, but the drawing failed: {drawn.stderr.strip()[:200]}")
         name = free_name(folder, name)
         paths = []
-        for ending in ENDINGS:
-            paths.append(os.path.join(folder, name + ending))
-            with open(base + ending, "rb") as made, open(paths[-1], "xb") as kept:
-                shutil.copyfileobj(made, kept)
+        try:
+            for ending in ENDINGS:
+                with open(base + ending, "rb") as made, open(os.path.join(folder, name + ending), "xb") as kept:
+                    paths.append(kept.name)
+                    shutil.copyfileobj(made, kept)
+        except OSError:
+            for path in paths:
+                os.unlink(path)         # the disk is full: half a drawing is worse than none
+            raise
     print(draft["title"])
     for label, us, si, assumed in draft["table"]:
         print(f"  {label}: {us}{f' ({si})' if si else ''}{'   not given: the usual value' if assumed else ''}")
@@ -384,7 +390,8 @@ def main(argv):
         print(problem, file=sys.stderr)
         return problem.code
     except OSError as error:
-        print(f"{error.strerror}: {error.filename or ''}".strip(": "), file=sys.stderr)
+        full = error.errno in (errno.ENOSPC, errno.EDQUOT)
+        print("The disk is full. Delete something and try again." if full else f"{error.strerror}: {error.filename or ''}".strip(": "), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

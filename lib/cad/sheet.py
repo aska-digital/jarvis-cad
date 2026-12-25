@@ -2,7 +2,7 @@
 import re
 from collections import namedtuple
 from html import escape
-from math import cos, pi, sin
+from math import cos, hypot, radians, sin
 
 from .sizes import write
 
@@ -240,7 +240,7 @@ class View:
             s.line(x, edge + way * 3, x, y + way * 3)
         self.measured(x1, x2, y, words, outside, lambda p, q: (p, q))
 
-    def up(self, a, b, side="left", row=1, unit="in", note=""):
+    def up(self, a, b, side="left", row=1, unit="in", note="", inside=True):
         s, words = self.sheet, " ".join(filter(None, [self.sheet.write(b - a, unit), note]))
         edge = self.at(self.extent.left if side == "left" else self.extent.right, 0)[0]
         way = -1 if side == "left" else 1
@@ -248,64 +248,86 @@ class View:
         y1, y2 = self.at(0, a)[1], self.at(0, b)[1]
         for y in (y1, y2):
             s.line(edge + way * 3, y, x + way * 3, y)
-        self.measured(-y1, -y2, x, words, side, lambda p, q: (q, -p), turn=True)
+        self.measured(-y1, -y2, x, words, side, lambda p, q: (q, -p), turn=True, inside=inside)
 
-    def measured(self, p1, p2, q, words, outside, xy, turn=False):
-        """The line, arrows and number between two ticks. xy turns (along, across) into a place on the page."""
+    def measured(self, p1, p2, q, words, outside, xy, turn=False, inside=True):
+        """The line, arrows and number between two ticks. xy turns (along, across) into a place on the page.
+        inside=False keeps the number out of the middle, where another line would cross it."""
         s, gap = self.sheet, p2 - p1
-        size = next((n for n in (8, 7, 6) if width_of(words, n) <= gap - 3), None)
+        size = next((n for n in (8, 7, 6) if inside and width_of(words, n) <= gap - 3), None)
         ux, uy = xy(1, 0)[0] - xy(0, 0)[0], xy(1, 0)[1] - xy(0, 0)[1]
-        inside = gap > 15
-        reach = 0 if inside else 9
+        reach = 0 if gap > 15 else 9
         s.line(*xy(p1 - reach, q), *xy(p2 + reach, q))
-        turned = 1 if inside else -1
+        turned = -1 if reach else 1
         s.arrow(*xy(p1, q), ux * turned, uy * turned)
         s.arrow(*xy(p2, q), -ux * turned, -uy * turned)
-        if turn and not size:
-            s.text(q + (4 if outside == "right" else -4), -(p1 + p2) / 2 + 2.8, words, 8, "start" if outside == "right" else "end")
-        elif size:
+        if size:
             s.text(*xy((p1 + p2) / 2, q - 2.5), words, size, "middle", turn=turn)
+        elif turn and inside:
+            s.text(q + (4 if outside == "right" else -4), -(p1 + p2) / 2 + 2.8, words, 8, "start" if outside == "right" else "end")
         elif outside == "left":
             s.text(*xy(p1 - reach - 3, q + (2.5 if reach else -2.5)), words, 8 if reach else 7, "end")
         else:
-            s.text(*xy(p2 + reach + 3, q + (2.5 if reach else -2.5)), words, 8 if reach else 7)
+            s.text(*xy(p2 + reach + 3, q + (2.5 if reach else -2.5)), words, 8 if reach else 7, turn=turn)
 
     def chain(self, points, side):
-        """Dimensions end to end. Equal spaces in the middle become one."""
-        draw = self.across if side in ("bottom", "top") else self.up
-        gaps = [b - a for a, b in zip(points, points[1:])]
-        middle = gaps[1:-1]
-        draw(points[0], points[1], side, **({"outside": "left"} if side in ("bottom", "top") else {}))
+        """Holes in a row: the first and last to the edges, the equal spaces between them as one, and the whole."""
+        write, flat = self.sheet.write, side == "bottom"
+        draw = self.across if flat else self.up
+        first, *middle, last = [b - a for a, b in zip(points, points[1:])]
+
+        def fits(words, gap):
+            return width_of(words, 6) <= gap * self.k - 3
+        draw(points[0], points[1], side, **({"outside": "left"} if flat else {}))
         draw(points[-2], points[-1], side)
-        if len(middle) > 1 and max(middle) - min(middle) < 1e-2:
-            draw(points[1], points[-2], side, note=f"= {len(middle)} x {self.sheet.write(middle[0])}")
-        elif middle:
-            draw(points[1], points[2], side)
+        if middle:
+            whole, spaces = points[-2] - points[1], f"= {len(middle)} x {write(middle[0])}" if len(middle) > 1 else ""
+            if not fits(f"{write(whole)} {spaces}".strip(), whole):               # a longer one would run over its neighbors
+                self.sheet.note(f"The holes are {write(middle[0])} apart {'across' if flat else 'up'}, center to center.")
+                spaces = ""
+            if fits(write(whole), whole):
+                draw(points[1], points[-2], side, note=spaces)
+        beside = [] if flat else [width_of(write(gap), 8) for gap in (first, last) if not fits(write(gap), gap)]
+        draw(points[0], points[-1], side, row=max([2] + [(width + 32) / 24 for width in beside]))
 
     def strips(self, boxes, s, upright=False):
-        """Width of the first strip, and the spacing of two."""
+        """Width of the first strip, the spacing of two, and how far the first is from the edge."""
         if "strip-width" not in s:
             return
         draw, side = (self.up, "right") if upright else (self.across, "bottom")
         along = (lambda b: (b.bottom, b.top)) if upright else (lambda b: (b.left, b.right))
+        count = round((along(boxes[0])[1] - along(boxes[0])[0]) / s["strip-width"])
+        if count > 1:                                         # strips that touch are one solid: draw the joints
+            b = boxes[0]
+            if upright:
+                boxes = [Box(b.left, b.top - (n + 1) * b.height / count, b.right, b.top - n * b.height / count) for n in range(count)]
+            else:
+                boxes = [Box(b.left + n * b.width / count, b.bottom, b.left + (n + 1) * b.width / count, b.top) for n in range(count)]
+            self.sheet.path([[self.at(b.left, b.bottom), self.at(*((b.right, b.bottom) if upright else (b.left, b.top)))] for b in (boxes[:-1] if upright else boxes[1:])])
         if len(boxes) > 1:                                    # first, so that its lines pass behind the width
-            middle = sorted(sum(along(b)) / 2 for b in (boxes[1:3] if len(boxes) > 2 else boxes))
+            middle = sorted(sum(along(b)) / 2 for b in (boxes[-2:] if upright or len(boxes) == 2 else boxes[1:3]))
             draw(*middle, side if upright else "top", row=2 if upright else 1, note="on center")
-        draw(*along(boxes[0]), side)
+        # Of two strips, the first has a spacing line at its middle, where the width would be written.
+        draw(*along(boxes[0]), side, **({"inside": False} if upright and len(boxes) == 2 else {}))
+        edge = abs(along(self.box("concrete"))[upright] - along(boxes[0])[upright])
+        if edge > 1e-3:
+            self.sheet.note(f"The {'strips are' if len(boxes) > 1 else 'strip is'} centered, {self.sheet.write(edge)} from each {'edge' if upright else 'end'}.")
 
     # ---- Labels
 
     def leader(self, x, y, dx, dy, words):
         """An arrow to x, y on the model, from a label dx, dy points away (up is positive)."""
         s, (px, py) = self.sheet, self.at(x, y)
-        ex, ey, way = px + dx, py - dy, 1 if dx >= 0 else -1
+        ey, way = py - dy, 1 if dx >= 0 else -1
+        sx, _, sw, _ = self.slot
+        need = 12 + min(60, width_of(words, 8))               # the label starts closer when the words need the room
+        ex = min(px + dx, sx + sw - need) if way > 0 else max(px + dx, sx + need)
+        dx = ex - px
         length = (dx * dx + dy * dy) ** .5
         s.arrow(px, py, dx / length, -dy / length)
         s.line(px, py, ex, ey)
         s.line(ex, ey, ex + 6 * way, ey)
-        sx, _, sw, _ = self.slot
-        room = (sx + sw - ex if way > 0 else ex - sx) - 12
-        rows = lines_of(words, 8, max(60, room))
+        rows = lines_of(words, 8, (sx + sw - ex if way > 0 else ex - sx) - 11.9)
         for i, row in enumerate(rows):
             s.text(ex + 9 * way, ey + 2.8 + i * 9.5 - (len(rows) - 1) * 4.75, row, 8, "start" if way > 0 else "end")
 
@@ -320,9 +342,19 @@ class View:
         px, py = self.at(x, y)
         r = d / 2
         self.sheet.out.append(f'<circle class="c" cx="{px:.2f}" cy="{py:.2f}" r="{r * self.k:.2f}"/>')
-        count = max(1, len(self.holes()))
-        angle = min(((n + .5) * 2 * pi / count for n in range(count)), key=lambda a: abs(a - 3 * pi / 4))
-        self.leader(x + r * cos(angle), y + r * sin(angle), -30, 44, f"⌀{self.sheet.write(d)} {words}")
+        holes = self.holes()
+
+        def clear(angle):                                     # of the holes and their center marks
+            return min(hypot(x + r * cos(angle) - h.x, y + r * sin(angle) - h.y) - h.d / 2 for h in holes) * self.k
+        angle = radians(min(range(90, 181), key=lambda n: (-min(8, clear(radians(n))), abs(n - 135))))
+        out = (self.extent.width / 2 - r) * self.k + 14       # past the outside edge
+        self.leader(x + r * cos(angle), y + r * sin(angle), out * cos(angle), out * sin(angle), f"⌀{self.sheet.write(d)} {words}")
+
+    def opening(self, x, y, d, words):
+        """The size of a round opening: inside it, or just below when it is small. An arrow from it would cross the holes."""
+        (px, py), words = self.at(x, y), f"⌀{self.sheet.write(d)} {words}"
+        r = d / 2 * self.k
+        self.sheet.text(px, py + (2.8 if width_of(words, 8) < 1.8 * r else r + 10), words, 8, "middle")
 
     def hole_note(self, holes, words=""):
         for h in holes:
@@ -332,4 +364,5 @@ class View:
         h = max(holes, key=lambda h: h.x + h.y)
         r = h.d / 2 * .7071
         top = self.at(0, self.extent.top)[1] - self.at(0, h.y)[1]
-        self.leader(h.x + r, h.y + r, 26, 18 - top, f"{len(holes)} {'hole' if len(holes) == 1 else 'holes'}{words}: ⌀{self.sheet.write(h.d)}")
+        way = 1 if self.slot[0] + self.slot[2] - self.at(h.x, 0)[0] > 98 else -1         # to the left when there is no room on the right
+        self.leader(h.x + way * r, h.y + r, way * 26, 18 - top, f"{len(holes)} {'hole' if len(holes) == 1 else 'holes'}{words}: ⌀{self.sheet.write(h.d)}")
