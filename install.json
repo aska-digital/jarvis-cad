@@ -1,0 +1,4 @@
+{
+  "bins": ["bin/cad"],
+  "after": [["./install.sh", "--control"]]
+}

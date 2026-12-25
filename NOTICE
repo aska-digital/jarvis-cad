@@ -1,0 +1,19 @@
+This repository holds work from two sources.
+
+1. freecad-mcp-addon/ is a copy of addon/FreeCADMCP from
+   https://github.com/neka-nat/freecad-mcp, commit
+   4751f953636f46b825424320c2f76e11159dd8c0 (version 0.1.26).
+   It is under the MIT licence. The licence text and the copyright line are in
+   freecad-mcp-addon/LICENSE and must stay with the copy. Nothing in
+   freecad-mcp-addon/FreeCADMCP has been changed.
+   freecad-mcp.json only names the matching server, which uv downloads from the
+   same place, under the same licence.
+
+2. Everything else (bin/, lib/, tests/, install.sh, install.json, README.md and
+   this file) was written for this project.
+
+NOTE FOR THE OWNER: part 2 has no licence yet. Until you choose one and add a
+LICENSE file at the top of the repository, others may read it here but have no
+permission to use, change or share it. The MIT licence covers part 1 only.
+
+FreeCAD is a separate program (LGPL-2.1-or-later). It is run, not included.
